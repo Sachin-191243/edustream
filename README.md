@@ -4,11 +4,6 @@ EduStream is a minimal admin-managed educational streaming platform for college 
 
 Only the admin can upload content. Students can browse subjects, watch uploaded videos, and download exam papers.
 
-## Run
-
-```powershell
-C:\Users\meenu\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe app.py
-```
 
 Open:
 
@@ -36,7 +31,7 @@ To enable Cloudinary:
 
 If Cloudinary is not configured, uploads still work locally.
 
-## Interview Architecture
+## Architecture
 
 ```text
 Admin
