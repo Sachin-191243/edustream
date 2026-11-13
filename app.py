@@ -1,16 +1,84 @@
 from __future__ import annotations
 
 import base64
-import warnings
-
-warnings.filterwarnings("ignore", "'cgi' is deprecated", DeprecationWarning)
-
-import cgi
+import email
 import hashlib
 import hmac
+import io
 import json
 import mimetypes
 import os
+import re
+import secrets
+import shutil
+import sqlite3
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from http import HTTPStatus
+from http.cookies import SimpleCookie
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+
+class UploadedFile:
+    def __init__(self, filename: str, content: bytes, content_type: str = "") -> None:
+        self.filename = filename
+        self.file = io.BytesIO(content)
+        self.content_type = content_type
+        self.value = content
+
+
+class FormField:
+    def __init__(self, value: str) -> None:
+        self.value = value
+        self.filename = None
+
+
+class FormData:
+    def __init__(self) -> None:
+        self.fields: dict[str, str] = {}
+        self.files: dict[str, UploadedFile] = {}
+
+    def __contains__(self, key: str) -> bool:
+        return key in self.files or key in self.fields
+
+    def __getitem__(self, key: str) -> Any:
+        if key in self.files:
+            return self.files[key]
+        if key in self.fields:
+            return FormField(self.fields[key])
+        raise KeyError(key)
+
+
+def parse_multipart(content_type: str, body: bytes) -> FormData:
+    form = FormData()
+    if not content_type or not body:
+        return form
+
+    header = f"Content-Type: {content_type}\r\n\r\n".encode("latin1")
+    msg = email.message_from_bytes(header + body)
+    if not msg.is_multipart():
+        return form
+
+    for part in msg.get_payload():
+        if isinstance(part, str):
+            continue
+        name = part.get_param("name", header="content-disposition")
+        if not name:
+            continue
+        filename = part.get_filename()
+        payload = part.get_payload(decode=True) or b""
+        if filename is not None:
+            form.files[name] = UploadedFile(filename, payload, part.get_content_type())
+        else:
+            charset = part.get_content_charset() or "utf-8"
+            form.fields[name] = payload.decode(charset, errors="replace")
+
+    return form
 import re
 import secrets
 import shutil
@@ -712,19 +780,13 @@ class EduStreamHandler(SimpleHTTPRequestHandler):
     def read_json(self) -> dict[str, Any]:
         return safe_json(self.read_body())
 
-    def read_multipart(self) -> cgi.FieldStorage:
+    def read_multipart(self) -> FormData:
         length = int(self.headers.get("Content-Length", "0") or "0")
         if length > MAX_UPLOAD_BYTES:
             raise ValueError("Upload is too large for this demo server.")
-        return cgi.FieldStorage(
-            fp=self.rfile,
-            headers=self.headers,
-            environ={
-                "REQUEST_METHOD": "POST",
-                "CONTENT_TYPE": self.headers.get("Content-Type", ""),
-                "CONTENT_LENGTH": str(length),
-            },
-        )
+        content_type = self.headers.get("Content-Type", "")
+        body = self.rfile.read(length)
+        return parse_multipart(content_type, body)
 
     def send_json(self, payload: dict[str, Any], status: HTTPStatus = HTTPStatus.OK, extra_headers: dict[str, str] | None = None) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -1746,8 +1808,10 @@ class EduStreamHandler(SimpleHTTPRequestHandler):
         self.send_json({"ok": True})
 
 
-def form_value(form: cgi.FieldStorage, key: str) -> str:
-    item = form[key] if key in form else None
+def form_value(form: FormData | Any, key: str) -> str:
+    if key not in form:
+        return ""
+    item = form[key]
     if item is None:
         return ""
     if isinstance(item, list):
